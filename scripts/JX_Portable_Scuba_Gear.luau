@@ -460,120 +460,6 @@ local function scuba(x,y)
     dot(85,6,4,paper)
 end
 local selected=1
--- One persistent, on-foot bookmark. Store names and transforms, never live handles.
-local slotKey="foot_position_v1"
-local function validPoint(p)
-    if type(p)~="table" or (p.name~="jason" and p.name~="lucia") then return false end
-    for _,k in {"x","y","z","h"} do
-        if type(p[k])~="number" or not (math.abs(p[k])<100000) then return false end
-    end
-    return true
-end
-local function validMark(m)
-    return type(m)=="table" and validPoint(m.first) and (m.second==nil or
-        (validPoint(m.second) and m.first.name~=m.second.name))
-end
-local mark=vise.storage.get(slotKey)
-if not validMark(mark) then mark=nil end
-local warp=nil
-local function point(ped,name)
-    local x,y,z=N("ENTITY::GET_ENTITY_COORDS","h,b->v3",ped,true)
-    return {name=name,x=x,y=y,z=z,h=N("ENTITY::GET_ENTITY_HEADING","h->f32",ped)}
-end
-local function partner(who)
-    local other=N("PLAYER::_GET_PARTNER_PED","->h")
-    if not vise.native.handle_valid(other) or other==who.ped or not exists(other) then return nil end
-    local name=NAMES[N("PLAYER::_GET_PARTNER_PLAYER_CHARACTER_HASH","->u32")]
-    if not name or name==who.name or N("PED::IS_PED_DEAD_OR_DYING","h,b->b",other,true) then return nil end
-    local x,y,z=N("ENTITY::GET_ENTITY_COORDS","h,b->v3",who.ped,true)
-    local a,b,c=N("ENTITY::GET_ENTITY_COORDS","h,b->v3",other,true)
-    if (a-x)^2+(b-y)^2+(c-z)^2>30^2 then return nil end
-    return {name=name,ped=other}
-end
-local function describeMark(m)
-    if not m then return "No saved position" end
-    return if m.second then "Jason + Lucia" elseif m.first.name=="jason" then "Jason" else "Lucia"
-end
-local function savePosition(who)
-    if in_vehicle(who.ped) then notice("On foot only.",false) return end
-    local buddy=partner(who)
-    if buddy and in_vehicle(buddy.ped) then notice("Both must be on foot.",false) return end
-    local m={first=point(who.ped,who.name)}
-    if buddy then m.second=point(buddy.ped,buddy.name) end
-    if not validMark(m) or not vise.storage.set(slotKey,m) then notice("Could not save position.",false) return end
-    mark=m
-    notice("Saved: "..describeMark(m),true)
-    log("position saved "..describeMark(m))
-end
-local function targets(who,m)
-    if not who or hands_off(who.ped) or in_vehicle(who.ped) then return nil,"Free roam on foot only." end
-    if not m.second then
-        if who.name~=m.first.name then return nil,"Switch to "..describeMark(m).." first." end
-        return {{ped=who.ped,to=m.first}}
-    end
-    local buddy=partner(who)
-    if not buddy or in_vehicle(buddy.ped) then return nil,"Both must be nearby and on foot." end
-    local first=who.name==m.first.name
-    return {{ped=who.ped,to=if first then m.first else m.second},
-        {ped=buddy.ped,to=if first then m.second else m.first}}
-end
-local function endWarp()
-    local w=warp
-    warp=nil
-    if not w then return end
-    if w.scene then pcall(N,"STREAMING::LOAD_SCENE_STOP","->") end
-    if w.focus then pcall(N,"STREAMING::CLEAR_FOCUS","->") end
-end
-local function loadPosition(who)
-    if not mark then notice("Save a position first.",false) return end
-    local group,reason=targets(who,mark)
-    if not group then notice(reason,false) return end
-    if N("STREAMING::IS_LOAD_SCENE_ACTIVE","->b") then notice("Streaming busy. Try again.",false) return end
-    local p=group[1].to
-    warp={group=group,start=vise.time.clock(),ready=0,focus=true}
-    N("STREAMING::SET_FOCUS_POS_AND_VEL","v3,v3->",p.x,p.y,p.z,0,0,0)
-    warp.scene=N("STREAMING::LOAD_SCENE_START_SPHERE","v3,f32,i32->b",p.x,p.y,p.z,65,0)
-    notice("Loading position...",true)
-end
-local function place(ped,p)
-    N("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",ped,p.x,p.y,p.z,false,false,false,0.0)
-    N("ENTITY::SET_ENTITY_HEADING","h,f32->",ped,p.h)
-    N("ENTITY::SET_ENTITY_VELOCITY","h,v3->",ped,0,0,0)
-end
-local function advanceWarp(now)
-    local w=warp
-    if not w then return end
-    if not opened or now-w.start>8 then endWarp() notice("Position load cancelled.",false) return end
-    local ready=not w.scene or N("STREAMING::IS_LOAD_SCENE_LOADED","->b")
-    for _,t in ipairs(w.group) do
-        local p=t.to
-        N("STREAMING::REQUEST_COLLISION_AT_COORD","v3->",p.x,p.y,p.z)
-        if not N("ENTITY::HAS_COLLISION_LOADED_AROUND_POSITION","v3->b",p.x,p.y,p.z) then ready=false end
-    end
-    w.ready=if ready then w.ready+1 else 0
-    if w.ready<3 or now-w.start<0.25 then return end
-    local group,reason=targets(player(),mark)
-    if not group then endWarp() notice(reason,false) return end
-    for i,t in ipairs(group) do
-        if t.ped~=w.group[i].ped then endWarp() notice("Character changed. Cancelled.",false) return end
-        t.origin=point(t.ped,t.to.name)
-    end
-    for i,t in ipairs(group) do
-        local ok,err=pcall(place,t.ped,t.to)
-        if not ok then
-            for j=1,i do pcall(place,group[j].ped,group[j].origin) end
-            error(err)
-        end
-    end
-    endWarp()
-    log("loaded position "..describeMark(mark))
-    notice("Loaded: "..describeMark(mark),true)
-end
-local function positionError(err)
-    endWarp()
-    log("position error "..tostring(err))
-    notice("Position unavailable.",false)
-end
 local function textAt(str,x,y,size,color,strong,align)
     Draw.text(str,x,y,{size=size*0.5,color=color,bold=strong,align=align or "left",capline=true})
 end
@@ -1195,7 +1081,7 @@ local function makePickup(item)
         local down=vise.input.is_down("P")
         local pressed=(down and not item.wasDown) or vise.input.just_pressed("P")
         item.wasDown=down
-        if blocked or warp or job or (not item.hash and item.full) or item.verifyAt then return end
+        if blocked or job or (not item.hash and item.full) or item.verifyAt then return end
         local ped=N("PLAYER::PLAYER_PED_ID","->h")
         if not vise.native.handle_valid(ped) or not exists(ped) then return end
         local h=carried(ped)
@@ -2033,7 +1919,7 @@ if vise.ui and vise.ui.on_hud and vise.ui.measure_text and vise.ui.draw_line the
     end)
 end
 local function layoutPanel(now)
-    local w,h=604,712
+    local w,h=604,670
     local x,y=0,0
     if Draw~=Canvas then
         local canvasH=Draw.height()
@@ -2096,38 +1982,29 @@ local function layoutPanel(now)
             end
         end
     else
-        local title=if selected==1 then "Scuba gear" elseif selected==3 then "Save Position" else "Load Position"
+        local title="Scuba gear"
         txt(title,32,490,26,sea,true)
     end
-    local function button(i,left,label)
-        local focus=selected==i
-        box(left,531,280,34,8,if focus then sea else {36,48,65,1})
-        txt(label,left+140,541,26,if focus then ink else paper,true,"center")
-    end
-    button(3,18,"Save Position")
-    button(4,306,"Load Position")
     local focus=selected==1
-    box(18,573,280,65,10,if focus then {22,59,66,1} else {28,38,54,1})
-    if focus then box(18,586,3,39,1.5,sea) end
-    scuba(x+26,y+579)
-    txt("Scuba gear",91,590,26,paper,true)
-    txt(if job then "CHECKING" elseif equipped then "EQUIPPED" else "AVAILABLE",91,610,23,if job then gold elseif equipped then sea else muted,true)
-    local note=if warp then "Loading position... Esc cancels" elseif now<messageEnd then message
+    box(18,531,280,65,10,if focus then {22,59,66,1} else {28,38,54,1})
+    if focus then box(18,544,3,39,1.5,sea) end
+    scuba(x+26,y+537)
+    txt("Scuba gear",91,548,26,paper,true)
+    txt(if job then "CHECKING" elseif equipped then "EQUIPPED" else "AVAILABLE",91,568,23,if job then gold elseif equipped then sea else muted,true)
+    local note=if now<messageEnd then message
         elseif blocked then "Available in free roam"
         elseif selected==1 then "Wetsuit, mask and air tank."
-        elseif info then (if info.hash then "Take out with a free hand." else "Take out with both hands free.")
-        elseif selected==3 then (if mark then "Replace saved position: "..describeMark(mark) else "Save solo or with your nearby partner.")
-        else describeMark(mark)..(if mark then string.format("   Z %.1f",mark.first.z) else "")
-    box(20,651,6,6,3,sea)
-    txt(note,35,647,24,muted,false)
-    box(18,669,568,1,0,{65,80,98,1})
+        elseif info and info.hash then "Take out with a free hand." else "Take out with both hands free."
+    box(20,609,6,6,3,sea)
+    txt(note,35,605,24,muted,false)
+    box(18,627,568,1,0,{65,80,98,1})
     local function key(a,width,label,action,primary)
-        box(a,680,width,21,5,if primary then sea else {43,56,74,1})
-        txt(label,a+width/2,684,24,if primary then ink else paper,true,"center")
-        txt(action,a+width+9,684,24,paper,true)
+        box(a,638,width,21,5,if primary then sea else {43,56,74,1})
+        txt(label,a+width/2,642,24,if primary then ink else paper,true,"center")
+        txt(action,a+width+9,642,24,paper,true)
     end
     key(18,68,"ARROWS","Select",false)
-    local action=if info then "Take out" elseif selected==3 then "Save" elseif selected==4 then "Load" elseif equipped then "Unequip" else "Equip"
+    local action=if info then "Take out" elseif equipped then "Unequip" else "Equip"
     key(if info then 184 else 245,54,"ENTER",action,true)
     if info then key(365,28,"Q","Drop",false) end
     key(499,40,"ESC","Close",false)
@@ -2158,7 +2035,7 @@ local function panel()
     end
     if Canvas.ready and Draw.backend()=="overlay" then
         local original=Draw
-        Canvas.building={w=604,h=712}
+        Canvas.building={w=604,h=670}
         Draw=Canvas
         local ok,err=pcall(layoutPanel,now)
         Draw=original
@@ -2193,7 +2070,7 @@ end
 local function navigate(grid,current,col,dx,dy)
     local n=#grid
     local rows=math.ceil(n/5)
-    local row=if current==1 then rows+1 else rows
+    local row=rows
     local index=0
     for i,entry in grid do
         if entry.id==current then
@@ -2207,17 +2084,14 @@ local function navigate(grid,current,col,dx,dy)
             local base=row*5
             local width=math.min(5,n-base)
             col=(index-base-1+dx)%width
-        elseif row==rows then
-            col=if current==3 then 3 else 1
         else
             return current,col
         end
     else
-        row=(row+dy)%(rows+2)
+        row=(row+dy)%(rows+1)
     end
     -- Keep the preferred column across short rows and the lower controls.
     if row<rows then return grid[math.min(n,row*5+col+1)].id,col end
-    if row==rows then return (if col<3 then 3 else 4),col end
     return 1,col
 end
 local preferredColumn=0
@@ -2270,11 +2144,7 @@ local function tick(dt)
             pcall(N,"PAD::DISABLE_CONTROL_ACTION","i32,u32,b->",2,id,false)
         end
     end
-    if warp then
-        local ok,err=pcall(advanceWarp,now)
-        if not ok then positionError(err) end
-    end
-    if opened and not toggle and not warp then
+    if opened and not toggle then
         local dy=if vise.input.just_pressed("DOWN") then 1 elseif vise.input.just_pressed("UP") then -1 else 0
         local dx=if vise.input.just_pressed("RIGHT") then 1 elseif vise.input.just_pressed("LEFT") then -1 else 0
         if dx~=0 or dy~=0 then
@@ -2327,14 +2197,11 @@ local function tick(dt)
             elseif byId[selected]~=nil then
                 local entry=byId[selected]
                 local item=entry.owner or entry
-                if not warp and not busyPickup() and item.full then
+                if not busyPickup() and item.full then
                     if entry.owner then item.slot=entry.slot end
                     local ok,err=pcall(run,if dropping then item.drop else item.take)
                     if not ok then log(item.label.." placement error "..tostring(err)) notice("Could not place item.",false) end
                 end
-            elseif not warp then
-                local ok,err=pcall(run,if selected==3 then savePosition else loadPosition)
-                if not ok then positionError(err) end
             end
         end
     end
@@ -2350,15 +2217,13 @@ vise.on_tick(function(dt)
         fault=true
         opened=false
         pcall(panelRenderer,false)
-        pcall(endWarp)
-    pcall(end_job)
+        pcall(end_job)
         log("error: "..tostring(err))
     end
 end)
 vise.on_unload(function()
     opened=false
     for _,item in items do pcall(item.cleanup) end
-    pcall(endWarp)
     pcall(end_job)
 end)
 if vise.ui and vise.ui.viewport_size then
@@ -2370,12 +2235,12 @@ log("rounded overlay ready="..tostring(Canvas.ready))
 -- Check the complete layout on load without opening the menu or drawing a frame.
 if Canvas.ready then
     local original=Draw
-    Canvas.building={w=604,h=712}
+    Canvas.building={w=604,h=670}
     Draw=Canvas
     local ok,err=pcall(layoutPanel,vise.time.clock())
     Draw=original
     log(if ok then "panel layout checked: "..#Canvas.building.." commands" else "panel check failed: "..tostring(err))
     Canvas.building=nil
 end
-log("0.89 ready | slots="..#contents().." | I / Arrows / Enter / Esc | scuba + positions + stereo + sandwiches + drinks (P)")
+log("0.89 ready | slots="..#contents().." | I / Arrows / Enter / Esc | scuba + stereo + sandwiches + drinks (P)")
 
