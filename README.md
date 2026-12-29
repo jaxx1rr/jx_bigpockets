@@ -23,29 +23,29 @@ Equip your scuba gear straight from the inventory and dive in.
 
 This mod is a work in progress. I add support for each item by hand. If there's something else you'd like to carry, let me know what it is and where to find it.
 
-### ?? All 8 Fast-Food Chains
+### 🍔 All 8 Fast-Food Chains
 
 - Burger Shot
-- Chacey?s
-- Frank?s Waffles
-- Hank?s Waffles
+- Chacey's
+- Frank's Waffles
+- Hank's Waffles
 - Marbles
 - Peewees
 - Pollo Diablo
 - Taco Bomb
 
-### ?? Grocery Stores
+### 🛒 Grocery Stores
 
 - Apples, chips, chocolate bars, protein bars and glazed donuts
 - Hot dogs and cheeseburgers
 - Water, coffee, smoothies, canned sodas and fountain drinks
 - Lavazas, Patriot, Barracho and Pindayho beer in bottles and six-packs
 
-### ?? Street Vendors
+### 🌭 Street Vendors
 
 - Chihuahua Hotdogs
 
-### ?? World Pickups
+### 📻 World Pickups
 
 - Portable radio (Portable Stereo)
 
